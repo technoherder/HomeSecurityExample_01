@@ -1,0 +1,124 @@
+# Frigate config — deploys to the NVR at /opt/homesec/frigate/config.yml
+# ===========================================================================
+# REPLACE THE UPPERCASE MARKERS with your own values (see README → Configuration):
+#   RTSP_USER / RTSP_PASS  - your cameras' RTSP credentials
+#   CAMERA_1_NAME          - a friendly, lowercase_with_underscores name (e.g. front_door)
+#   CAMERA_1_IP            - that camera's RESERVED IP address
+#   ...repeat the CAMERA_* markers for each camera you have.
+#
+# Tip: a find-and-replace of each marker across this file fills it in everywhere.
+# ===========================================================================
+
+mqtt:
+  enabled: true
+  host: mosquitto          # the docker-compose service name resolves internally
+  port: 1883
+
+# --- DETECTOR --------------------------------------------------------------
+# OpenVINO on the CPU. Efficient, and works on any x86 box WITHOUT a Coral or
+# discrete GPU (AMD/Intel iGPUs can't run detection, only decode — see ffmpeg).
+detectors:
+  ov:
+    type: openvino
+    device: CPU
+
+model:
+  width: 300
+  height: 300
+  input_tensor: nhwc
+  input_pixel_format: bgr
+  path: /openvino-model/ssdlite_mobilenet_v2.xml
+  labelmap_path: /openvino-model/coco_91cl_bkgr.txt
+
+# --- HARDWARE-ACCELERATED DECODE -------------------------------------------
+# Offloads video decoding from the CPU to the iGPU.
+#   AMD (Vega/Radeon): preset-vaapi  + set LIBVA_DRIVER_NAME=radeonsi in compose
+#   Intel:             preset-vaapi
+#   NVIDIA:            preset-nvidia
+#   No iGPU / pure CPU: delete this whole ffmpeg block
+ffmpeg:
+  hwaccel_args: preset-vaapi
+
+# --- WHAT TO TRACK ---------------------------------------------------------
+# COCO has no generic "animal"; track the pets/objects you care about. Full
+# label list: https://github.com/blakeblackshear/frigate (coco labelmap)
+objects:
+  track:
+    - person
+    - cat
+    - dog
+
+# --- RECORDING: EVENT-ONLY -------------------------------------------------
+# No 24/7 footage. continuous.days: 0 keeps nothing when idle; alerts/detections
+# keep footage AROUND events for 30 days. This is what keeps storage tiny.
+record:
+  enabled: true
+  continuous:
+    days: 0
+  alerts:
+    retain:
+      days: 30
+      mode: motion
+  detections:
+    retain:
+      days: 30
+      mode: motion
+
+# --- SNAPSHOTS (thumbnails used by notifications + the dashboard) ----------
+snapshots:
+  enabled: true
+  bounding_box: true
+  retain:
+    default: 30
+
+# --- go2rtc: restream each camera once -------------------------------------
+# Pulls each camera a single time and restreams locally, so the cameras aren't
+# hit by multiple connections and the dashboard can show low-latency live video.
+#
+# !! IMPORTANT: keep the explicit ":554". Omitting the RTSP port is a common
+#    cause of "404 / DESCRIBE failed" errors. If go2rtc still won't connect,
+#    see docs/TROUBLESHOOTING.md for the direct-to-camera fallback.
+go2rtc:
+  streams:
+    CAMERA_1_NAME:
+      - rtsp://RTSP_USER:RTSP_PASS@CAMERA_1_IP:554/ch0       # main (full res) → record
+    CAMERA_1_NAME_sub:
+      - rtsp://RTSP_USER:RTSP_PASS@CAMERA_1_IP:554/ch1       # sub  (low res)  → detect
+    CAMERA_2_NAME:
+      - rtsp://RTSP_USER:RTSP_PASS@CAMERA_2_IP:554/ch0
+    CAMERA_2_NAME_sub:
+      - rtsp://RTSP_USER:RTSP_PASS@CAMERA_2_IP:554/ch1
+
+# --- CAMERAS ---------------------------------------------------------------
+# record role = main stream (high quality clips)
+# detect role = sub stream  (low res, cheap for the AI). Both read from the
+# local go2rtc restream (127.0.0.1:8554), not the camera directly.
+cameras:
+  CAMERA_1_NAME:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/CAMERA_1_NAME
+          input_args: preset-rtsp-restream
+          roles: [record]
+        - path: rtsp://127.0.0.1:8554/CAMERA_1_NAME_sub
+          input_args: preset-rtsp-restream
+          roles: [detect]
+    detect:
+      enabled: true
+      fps: 5
+
+  CAMERA_2_NAME:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/CAMERA_2_NAME
+          input_args: preset-rtsp-restream
+          roles: [record]
+        - path: rtsp://127.0.0.1:8554/CAMERA_2_NAME_sub
+          input_args: preset-rtsp-restream
+          roles: [detect]
+    detect:
+      enabled: true
+      fps: 5
+
+  # --- To add a third camera, copy a block above, bump the markers, and add
+  #     CAMERA_3_NAME / CAMERA_3_NAME_sub to the go2rtc streams section too. ---

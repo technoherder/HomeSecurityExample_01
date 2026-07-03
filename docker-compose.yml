@@ -1,0 +1,92 @@
+# Home security stack — `docker compose up -d` brings up the whole system.
+# Now: MQTT broker (Mosquitto) + Frigate NVR + ntfy + the notification bridge.
+# Coming later: the dashboard, Jellyfin.
+#
+# Deployed on the Beelink at /opt/homesec/. This file is the source of truth.
+
+services:
+  # ---------------------------------------------------------------------------
+  # MQTT broker. Frigate publishes detection events here; in step 4 our Python
+  # notification script subscribes to them. A tiny, local-only message bus.
+  # ---------------------------------------------------------------------------
+  mosquitto:
+    container_name: mosquitto
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    ports:
+      - "1883:1883"   # so host-side tools (and our script while testing) can reach it
+
+  # ---------------------------------------------------------------------------
+  # Frigate NVR — pulls the camera streams, detects objects on the CPU
+  # (OpenVINO), decodes video on the Vega iGPU (VAAPI), records event clips.
+  # ---------------------------------------------------------------------------
+  frigate:
+    container_name: frigate
+    image: ghcr.io/blakeblackshear/frigate:stable
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    shm_size: "256mb"                 # shared memory for camera frame buffers (2 cams)
+    environment:
+      - LIBVA_DRIVER_NAME=radeonsi    # use the AMD (radeonsi) VAAPI driver
+    devices:
+      - /dev/dri:/dev/dri             # the Vega iGPU, for hardware video decode
+    volumes:
+      - /etc/localtime:/etc/localtime:ro          # match the host's timezone
+      - ./frigate/config.yml:/config/config.yml   # our Frigate config
+      - /mnt/frigate:/media/frigate               # recordings on the 2TB external drive
+    tmpfs:
+      # Recording segments are cached here before being written to disk.
+      # Keeping the cache in RAM avoids hammering the SSD with constant writes.
+      - /tmp/cache:size=1000000000    # 1 GB
+    ports:
+      - "5000:5000"        # Frigate web UI
+      - "8554:8554"        # go2rtc RTSP restream (dashboard uses this later)
+      - "8555:8555/tcp"    # WebRTC (low-latency live view)
+      - "8555:8555/udp"
+
+  # ---------------------------------------------------------------------------
+  # ntfy — self-hosted push-notification server. Our bridge publishes alerts
+  # here; your phone's ntfy app subscribes to a topic and receives them.
+  # Reachable from your phone over Tailscale (the Beelink is on the isolated
+  # VLAN), so its base-url below must be the Beelink's TAILSCALE address.
+  # ---------------------------------------------------------------------------
+  ntfy:
+    container_name: ntfy
+    image: binwiederhier/ntfy:latest
+    command: serve
+    restart: unless-stopped
+    volumes:
+      - /etc/localtime:/etc/localtime:ro       # inherit the host's timezone (set in step 2)
+      - ./ntfy/server.yml:/etc/ntfy/server.yml:ro
+      - ./ntfy/cache:/var/cache/ntfy           # stores notifications + snapshot attachments
+    ports:
+      - "8080:80"                    # phone reaches ntfy at http://<tailscale-host>:8080
+
+  # ---------------------------------------------------------------------------
+  # notifier — our small Python bridge. Subscribes to Frigate's MQTT events,
+  # and on a person/animal detection, grabs the snapshot from Frigate and
+  # pushes a notification (with the image) to ntfy. Built from ./notifier.
+  # ---------------------------------------------------------------------------
+  notifier:
+    container_name: notifier
+    build: ./notifier
+    restart: unless-stopped
+    volumes:
+      - ./notifier/notify.py:/notify.py   # live-mount: edit the script + restart, no rebuild
+    depends_on:
+      - mosquitto
+      - ntfy
+      - frigate
+    environment:
+      - MQTT_HOST=mosquitto
+      - MQTT_PORT=1883
+      - FRIGATE_URL=http://frigate:5000        # internal — used to fetch snapshots
+      - NTFY_URL=http://ntfy:80                 # internal — used to publish
+      - NTFY_TOPIC=homesec-alerts               # ← the topic your phone subscribes to
+      - NOTIFY_LABELS=person,cat,dog            # which detections trigger a push
+      - COOLDOWN_SECONDS=180                     # min seconds between alerts per camera+label
+      # A phone-reachable Frigate URL so tapping a notification opens the event.
+      - PUBLIC_FRIGATE_URL=http://TAILSCALE_HOST:5000

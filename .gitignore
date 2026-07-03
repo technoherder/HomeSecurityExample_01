@@ -1,0 +1,30 @@
+# ---- Runtime data (created by the containers — never commit) ----
+ntfy/cache/
+mosquitto/data/
+mosquitto/log/
+storage/
+frigate/*.db
+frigate/*.db-shm
+frigate/*.db-wal
+frigate/model_cache/
+frigate/clips/
+frigate/recordings/
+
+# ---- Media / captures ----
+*.mp4
+*.mkv
+*.jpg
+*.jpeg
+*.png
+
+# ---- Secrets & local overrides (keep real values OUT of git) ----
+# If you fill markers into a local copy, keep it private:
+.env
+docker-compose.override.yml
+*.local.yml
+
+# ---- OS / editor cruft ----
+.DS_Store
+Thumbs.db
+*.swp
+*~

@@ -1,0 +1,25 @@
+# ntfy self-hosted config — lives on the Beelink at /opt/homesec/ntfy/server.yml
+#
+# base-url MUST be the address your PHONE uses to reach ntfy. Because the
+# Beelink lives on the isolated camera VLAN, that's its Tailscale address.
+# Use the Tailscale IP (http://100.x.y.z:8080) or, if you enabled MagicDNS,
+# http://homesec-nvr:8080. This is what makes snapshot attachments load on
+# the phone (ntfy serves them from this base-url).
+base-url: "http://TAILSCALE_HOST:8080"
+
+# Where notifications + attachments are stored.
+cache-file: /var/cache/ntfy/cache.db
+attachment-cache-dir: /var/cache/ntfy/attachments
+
+# Attachment limits (snapshots are small; these are generous).
+attachment-total-size-limit: "500M"
+attachment-file-size-limit: "15M"
+attachment-expiry-duration: "48h"      # snapshots auto-purge after 2 days
+
+# Keep the last 12h of messages so the phone can catch up if it was offline.
+cache-duration: "12h"
+
+# NOTE (iOS only): fully self-hosted ntfy can't wake an iPhone in the
+# background by itself (Apple requires APNs). If you're on iOS, uncomment the
+# line below so ntfy relays a *content-free* wake signal via ntfy.sh's APNs:
+# upstream-base-url: "https://ntfy.sh"
